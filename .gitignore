@@ -1,0 +1,12 @@
+# Blender backups and generated sprite renders
+*.blend1
+*.blend2
+build/
+
+# Node
+node_modules/
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini

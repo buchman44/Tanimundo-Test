@@ -1,0 +1,94 @@
+# Tanimundo
+
+An original 2D sandbox farming and splicing game that runs in the browser — one HTML file, no build step, no dependencies.
+Punch blocks, plant seeds, splice two seeds into a rarer block, build, and lock your world.
+
+All art is drawn in code (pixel art), and all names, blocks and recipes are original.
+
+> Status: **prototype, single-player.** Multiplayer (a Node + WebSocket server) is planned next.
+
+## Play
+
+- **Easiest:** open `index.html` in a browser (Chrome, Edge or Firefox).
+- **On GitHub Pages:** in the repo go to *Settings → Pages*, choose *Deploy from a branch*, branch `main`, folder `/ (root)`. The game will be at `https://<your-name>.github.io/<repo-name>/`.
+- **Local / same Wi-Fi:** install [Node.js](https://nodejs.org), then run
+
+  ```
+  node tools/serve.js
+  ```
+
+  It prints a `localhost` address for this PC and a `LAN` address that other devices on the same Wi-Fi can open.
+
+Your progress is saved in the browser (localStorage), separately for each address you play from.
+
+## Controls
+
+| Action | Keys |
+| --- | --- |
+| Move | A / D or ← / → |
+| Jump | W, ↑ or Space |
+| Climb ladders and vines | W / S |
+| Drop through a platform | S |
+| Punch / place / plant | Click (hold to repeat) |
+| Pick an item | 1–0, or Shift + mouse wheel |
+| Backpack | B (or drag the bar up) |
+| Drop · Trash | Q (Shift + Q = all) · T |
+| Use a door | E |
+| Item info | I |
+| Menu · Friends | M · F |
+| Respawn | R |
+| Zoom | mouse wheel, + / −, Z to reset |
+| Chat · commands | Enter · / (try `/help`) |
+| Developer panel | F2 or `/dev` |
+
+Tip: hold the **Wrench** and click yourself to open your profile.
+
+## Main features
+
+- **Blocks in 6 generations (Gen 1–6).** Gen 1 is Dirt, Rock, Cave Background and Lava (Rarity 1). Splicing two seeds makes the next generation; a block's rarity is the sum of its two ingredients.
+- **Farmables** (one per Gen 3–6): Sugarcane, Banana Plant, Coconut Palm, Rice Paddy — fast trees, 3–6 blocks per harvest, the best way to farm gems.
+- **Breaking a block** gives seeds/blocks **or** gems, never both. Unripe trees take 15 punches; ripe trees are harvested with one.
+- **Special blocks:** Water Bucket (pour or scoop water), Updraft Fan, Bounce Pad, Speed Pad, Ice, Mud, Spikes, Checkpoint, Doors, Signs, Gong (music), Balikbayan Box, Rain Cloud (weather), Vine, and more.
+- **Locks:** Tanim Lock (whole world) and area locks; **Private Door** lets only people with access through.
+- **The Tanimundo Kid:** an animated character (idle, walk, run, jump, hurt, attack, plant, sleep, dizzy, death, climb) with many faces.
+- Achievements, levels and XP, a shop, chat with commands and emotes.
+
+The full block list with rarities and roles is in [`docs/block-generations.pdf`](docs/block-generations.pdf).
+
+## Developer panel (F2)
+
+For testing: add any block or seed, max out the backpack, fly through walls, god mode, speed ×2, click to teleport, gems and XP, ripen all trees, faster growth, **visitor mode** (act like a player without access), forced rain, debug info, and buttons for every face, emote and animation.
+
+## Project files
+
+```
+index.html                       the whole game
+tools/serve.js                   local / LAN test server
+tools/splice_kid_data.js         puts new character sprites into index.html
+tools/blender/
+  tanimundo_kid_build.py         builds the 3D character in Blender
+  tanimundo_kid_sprites.py       renders it into the game's 32×32 sprite frames
+art/blender/tanimundo-kid.blend  the 3D character model
+art/renders/                     preview renders of the model
+docs/block-generations.pdf       all blocks: Gen, rarity, recipes and roles
+```
+
+## Rebuilding the character sprites (optional)
+
+Needs [Blender](https://www.blender.org) 4.2 or newer (made with 5.3) and Node.js.
+
+```
+blender --background --factory-startup --python tools/blender/tanimundo_kid_sprites.py -- tools/blender/tanimundo_kid_build.py build/sprites
+node tools/splice_kid_data.js build/sprites/kid_data.js index.html
+```
+
+The first command poses and renders every animation frame and writes `build/sprites/kid_data.js` (plus a preview PNG); the second replaces the sprite block in `index.html`.
+To rebuild only the 3D model and its preview renders (they are saved as `Tanimundo Kid - 3-4.png` and `Tanimundo Kid - front.png`):
+
+```
+blender --background --factory-startup --python tools/blender/tanimundo_kid_build.py -- art/blender/tanimundo-kid.blend art/renders
+```
+
+## License
+
+No license has been chosen yet, so all rights are reserved by the author. Add a `LICENSE` file if you want others to be able to use or change the code.
