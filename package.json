@@ -1,0 +1,12 @@
+{
+  "name": "tanimundo",
+  "version": "0.10.0",
+  "private": true,
+  "description": "An original 2D sandbox farming and splicing game in the browser, with an online multiplayer server.",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

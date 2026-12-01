@@ -6,6 +6,9 @@ build/
 # Node
 node_modules/
 
+# Online worlds and players saved by server.js (they belong to your server, not the code)
+data/
+
 # OS files
 .DS_Store
 Thumbs.db

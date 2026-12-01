@@ -49,6 +49,8 @@
   #gems{display:flex;align-items:center;gap:7px;padding:5px 12px;font-weight:bold;font-size:18px;text-shadow:0 1px 0 #0008}
   #gems canvas{width:22px;height:22px;image-rendering:pixelated}
   #worldName{font-size:12px;color:var(--muted);padding:3px 9px;border-radius:7px}
+  #netBadge{font-size:12px;font-weight:bold;color:var(--muted);padding:3px 9px;border-radius:7px}
+  #netBadge.on{color:#9dff8a} #netBadge.wait{color:#ffe08a} #netBadge.bad{color:#ff9a8a}
   .btnrow{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
   button{font:inherit;cursor:pointer}
   .btn{background:linear-gradient(180deg,#3f93ba,#2a6888);color:#fff;border:1px solid #9be3ff55;border-bottom-color:#12384a;border-radius:7px;padding:5px 11px;font-size:13px;font-weight:bold;text-shadow:0 1px 0 #0007;box-shadow:0 2px 0 #0a2230, inset 0 1px 0 #ffffff33}
@@ -329,6 +331,7 @@
   <div id="topbar">
     <div id="gems" class="panel"><canvas id="gemIcon" width="16" height="16"></canvas><span id="gemCount">0</span></div>
     <div id="worldName" class="panel">WORLD</div>
+    <button id="netBadge" class="panel" title="Online status">○ Offline</button>
     <div class="btnrow">
       <button class="btn" id="btnWorlds" title="Go to or create a world">🌍 Worlds</button>
       <button class="btn" id="btnSet" title="Settings">⚙</button>
@@ -430,6 +433,7 @@ const KEY = {
   settings: 'tanimundo.settings.v1',
   legacy: 'tanimundo.save.v1',
   worldPrefix: 'tanimundo.world.v2.',
+  netPrefix: 'tanimundo.net.v2.',    // kopya ng online worlds (hiwalay sa offline mong worlds)
 };
 const SET = {vol:0.7, mute:false, growScale:1, light:true, zoom:1, chatTime:false, chatSize:'m', filter:true};
 // Developer tools (F2 o /dev) — pang-test lang; hindi naka-save ang mga toggle na ito
@@ -1838,7 +1842,7 @@ function migrateLegacy(raw){
 /* ======================== GAME STATE ================================= */
 const G = {
   world:null, player:null, inv:null, gems:0, drops:[], particles:[], floaters:[],
-  damage:new Map(), discovered:new Set(), pname:'Player', uid:null, visited:[], bagRows:0, checkpoint:null, quick:[], pendingDrops:[],
+  damage:new Map(), discovered:new Set(), pname:'Player', uid:null, sk:null, visited:[], bagRows:0, checkpoint:null, quick:[], pendingDrops:[],
   friends:[], friendIn:[], friendOut:[], friendOpt:{notify:true, allow:true}, shopTab:'featured',
   xp:0, created:Date.now(), clickW:null, daily:null,
   dirty:false, lightDirty:true, saveTimer:0, time:0, cam:{x:0,y:0}, zoom:1, zoomT:1, zoomCur:1, zoomMsgT:0,
@@ -1882,6 +1886,7 @@ function applyProfile(s){
   G.discovered = new Set((s.disc||[]).filter(k => B[k]));
   G.pname = (typeof s.pname === 'string' && s.pname.trim()) ? s.pname.trim().slice(0,16) : 'Player'; if (G.pname === 'Manlalaro') G.pname = 'Player';
   G.uid = s.uid || newUid();
+  G.sk = typeof s.sk === 'string' && s.sk.length >= 16 ? s.sk : null;   // lihim na susi para sa server (multiplayer)
   G.visited = Array.isArray(s.visited) ? s.visited.map(cleanName).filter(Boolean) : [];
   G.bagRows = typeof s.bag === 'number' ? Math.max(0, Math.min(5, s.bag|0)) : (s.bag ? 2 : 0);   // ilang row ng backpack ang bukas
   // friends (handa para sa multiplayer)
@@ -1904,7 +1909,7 @@ function applyProfile(s){
 }
 function serializeProfile(){
   const p = G.player;
-  return JSON.stringify({v:2, uid:G.uid, pname:G.pname, inv:G.inv.slots, sel:G.inv.sel, quick:G.quick, gems:G.gems, disc:[...G.discovered],
+  return JSON.stringify({v:2, uid:G.uid, sk:G.sk, pname:G.pname, inv:G.inv.slots, sel:G.inv.sel, quick:G.quick, gems:G.gems, disc:[...G.discovered],
     cur:G.world ? G.world.name : null, pos:p ? [Math.round(p.x), Math.round(p.y)] : null, visited:G.visited, bag:G.bagRows,
     stats:{...G.stats, played:Math.round(G.stats.played)},
     friends:{list:G.friends.map(f => ({name:f.name, since:f.since})), in:G.friendIn, out:G.friendOut, opt:G.friendOpt},
@@ -1969,8 +1974,13 @@ function findDoor(w, id, exclude){
   return null;
 }
 
+// Online: ang kopya ng online world ay nasa hiwalay na key (netPrefix), kaya hindi nagagalaw ang offline mong worlds.
+const netOnline = () => NET.state === 'on' || NET.state === 'lost';
+const worldKey = name => (netOnline() ? KEY.netPrefix : KEY.worldPrefix) + name;
+const worldRaw = name => store.get(worldKey(name)) || (netOnline() ? store.get(KEY.worldPrefix + name) : null);
 function listWorlds(){
-  const names = new Set(store.keys().filter(k => k.startsWith(KEY.worldPrefix)).map(k => k.slice(KEY.worldPrefix.length)));
+  const pres = netOnline() ? [KEY.netPrefix, KEY.worldPrefix] : [KEY.worldPrefix];
+  const names = new Set(store.keys().flatMap(k => pres.filter(p => k.startsWith(p)).map(p => k.slice(p.length))));
   if (G.world) names.add(G.world.name);
   const out = G.visited.filter(n => names.has(n));
   for (const n of [...names].sort()) if (!out.includes(n)) out.push(n);
@@ -1978,7 +1988,7 @@ function listWorlds(){
 }
 function worldOwner(name){
   if (G.world && G.world.name === name) return G.world.owner ? {mine:G.world.owner === G.uid, name:G.world.ownerName} : null;
-  try { const s = JSON.parse(store.get(KEY.worldPrefix + name)); return s && s.owner ? {mine:s.owner === G.uid, name:s.ownerName} : null; } catch(e){ return null; }
+  try { const s = JSON.parse(worldRaw(name)); return s && s.owner ? {mine:s.owner === G.uid, name:s.ownerName} : null; } catch(e){ return null; }
 }
 
 function enterWorld(name, opts){
@@ -1986,9 +1996,9 @@ function enterWorld(name, opts){
   name = cleanName(name); if (!name) return false;
   let fresh = false;
   if (!G.world || G.world.name !== name){
-    if (G.world) saveWorldNow();
+    if (G.world){ netFlush(); saveWorldNow(); }
     let loaded = null;
-    const raw = store.get(KEY.worldPrefix + name);
+    const raw = worldRaw(name);
     if (raw){ try { loaded = deserializeWorld(raw); } catch(e){ console.warn('Broken world save:', e); log('The save for ' + name + ' is broken — creating a new world.', 'bad'); } }
     if (!loaded){ loaded = {world:createWorld(hashStr(name), name), drops:[]}; fresh = true; }
     G.world = loaded.world; G.drops = loaded.drops;
@@ -2001,21 +2011,26 @@ function enterWorld(name, opts){
   G.visited = [name, ...G.visited.filter(n => n !== name)].slice(0, 40);
   updateWorldName(); snapCamera();
   G.dirty = true; save();
-  const w = G.world, mine = w.owner === G.uid;
-  if (!opts.quiet){ postMsg('world', 'Entered ' + name + (fresh ? ' — a brand-new world!' : '') + ' · Players here: 1 (you)'); SFX.play('door'); }
-  if (w.owner) postMsg('sys', `🔒 This world is locked with a Tanim Lock — owner: ${w.ownerName || '?'}${mine ? ' (you)' : ''}`);
-  showBanner('world', name, w.owner ? '🔒 ' + (w.ownerName || '?') : (fresh ? 'New world' : ''), 2.6);
+  if (!opts.quiet) SFX.play('door');
+  if (NET.state === 'on'){ netJoin(name); return true; }   // online: ang server ang magsasabi kung sino ang nandito
+  if (!opts.quiet) postMsg('world', 'Entered ' + name + (fresh ? ' — a brand-new world!' : '') + ' · Players here: 1 (you)');
+  worldIntro(fresh);
   return true;
 }
+function worldIntro(fresh){
+  const w = G.world, mine = w.owner === G.uid;
+  if (w.owner) postMsg('sys', `🔒 This world is locked with a Tanim Lock — owner: ${w.ownerName || '?'}${mine ? ' (you)' : ''}`);
+  showBanner('world', w.name, w.owner ? '🔒 ' + (w.ownerName || '?') : (fresh ? 'New world' : ''), 2.6);
+}
 function deleteWorld(name){
-  store.del(KEY.worldPrefix + name);
+  store.del(KEY.worldPrefix + name); store.del(KEY.netPrefix + name);   // online: kopya lang dito ang nabubura, hindi ang nasa server
   G.visited = G.visited.filter(n => n !== name);
   log('Deleted world ' + name + '.', 'sys');
   if (G.world && G.world.name === name){ G.world = null; enterWorld(randomWorldName()); }
   else save();
 }
 
-function saveWorldNow(){ return G.world ? store.set(KEY.worldPrefix + G.world.name, serializeWorld(G.world, G.drops)) : true; }
+function saveWorldNow(){ return G.world ? store.set(worldKey(G.world.name), serializeWorld(G.world, G.drops)) : true; }
 function save(){
   if (!G.world || !G.inv) return;
   const ok = saveWorldNow() & store.set(KEY.profile, serializeProfile());
@@ -2161,20 +2176,26 @@ function act(tx, ty, isRepeat){
   const info = itemInfo(selKey());
   // buto: sariling animation ng pagtatanim (abot → yuko → hulog); ibang gamit: suntok
   if (info.kind === 'seed'){ p.plantT = PLANT_T; p.plantKey = selKey(); p.punchT = 0; } else p.punchT = PUNCH_T;
+  NET.act = {n:NET.act.n + 1, k:info.kind === 'seed' ? 's' : 'p', at:[tx, ty]};   // para makita ng iba ang suntok/tanim mo
   const fb = blockAt(w, tx, ty);
   if (info.kind === 'fist' && !isRepeat && fb && fb.door && overlapsPlayer(tx, ty)){ useDoor(tx, ty); return true; }
   if (!inReach(tx, ty)){ if (!isRepeat) floatMsg(tx, ty, 'Too far', '#ff9a8a'); return false; }
+  if (netBlocked()) return failMsg(tx, ty, NET.joining ? 'Joining the world…' : 'Reconnecting…', isRepeat);
   if (info.kind !== 'wrench' && !canEditTile(tx, ty)) return failMsg(tx, ty, 'This area is locked', isRepeat);
+  // online: tandaan kung anong item ang nagamit dito, para maibalik kapag hindi pinayagan ng server
+  const k0 = selKey(), n0 = info.kind === 'block' || info.kind === 'seed' ? countOf(k0) : -1;
+  let ok = false;
   switch (info.kind){
-    case 'fist':   return punch(tx, ty, isRepeat);
+    case 'fist':   ok = punch(tx, ty, isRepeat); break;
     case 'wrench':
       if (isRepeat) return false;
       if (clickedSelf()){ showProfile(); return true; }   // wrench sa sarili → profile
       return wrench(tx, ty);
-    case 'block':  return place(tx, ty, info.block, isRepeat);
-    case 'seed':   return plant(tx, ty, info.block, isRepeat);
+    case 'block':  ok = place(tx, ty, info.block, isRepeat); break;
+    case 'seed':   ok = plant(tx, ty, info.block, isRepeat); break;
   }
-  return false;
+  if (n0 > 0 && countOf(k0) < n0) NET.used.set(ty*w.W + tx, k0);
+  return ok;
 }
 
 function punch(tx, ty, isRepeat){
@@ -2503,8 +2524,8 @@ function paletteOf(src){
   PAL_CACHE.set(src, pal); return pal;
 }
 // bawat suntok: maliliit na piraso ng block na tumatalsik pabalik sa iyo
-function hitChips(tx, ty, src, n){
-  const pal = paletteOf(src), a = G.player.aim || {x:0, y:0};
+function hitChips(tx, ty, src, n, aim){
+  const pal = paletteOf(src), a = aim || G.player.aim || {x:0, y:0};
   const ox = (tx+0.5)*T - a.x*T*0.35, oy = (ty+0.5)*T - a.y*T*0.35;
   for (let k=0;k<n;k++){
     const v = 70 + rand()*110;
@@ -3123,6 +3144,7 @@ function render(){
     }
   }
 
+  for (const o of NET.others.values()) if (o.ready) drawPlayer(o);   // ibang players (online)
   drawPlayer(p);
 
   // tubig (at iba pang likido): sa ibabaw ng player, may maliwanag na guhit sa ibabaw
@@ -3146,6 +3168,7 @@ function render(){
   if (SET.light) drawLighting(x0, y0, x1, y1);
   drawReach();
   drawLockOverlays(cx, cy);
+  for (const o of NET.others.values()) if (o.ready) drawNameTag(o);
   drawNameTag(p);
 
   // karatula / pinto / tanim na tinatayuan o dinaraanan mo
@@ -3362,7 +3385,7 @@ function drawPlayer(p){
     if (anim === 'sleep') for (let i = 0; i < 3; i++){ const t = (G.time*0.5 + i/3) % 1; drawZ(hx + p.face*(6 + t*9), hy - 10 - t*13, t > 0.5 ? 2 : 1, Math.min(1, (1 - t)*2)); }
     else for (let i = 0; i < 3; i++){ const a = G.time*5 + i*2.094; drawStar(hx + Math.cos(a)*9, hy - 10 + Math.sin(a)*2.5); }
   }
-  const k = selKey();
+  const k = p.remote ? p.held : selKey();   // hawak ng ibang player: galing sa server
   if (anim === 'plant' && fi < 7){
     // maliit na buto: hawak sa kamao (frames 0–4), tapos nasa lupa sa harap (5–6)
     const pk = itemInfo(p.plantKey || k), col = pk.block ? pk.block.c[0] : '#e0c070';
@@ -3377,15 +3400,18 @@ function drawMiniSeed(x, y, col){   // 3×3 na buto na may outline
   ctx.fillStyle = shade(col, 0.45); ctx.fillRect(X+1, Y+1, 1, 1);   // kislap
 }
 function drawNameTag(p){
-  if (p.dead){ G.wrenchBtn = null; return; }
+  const me = !p.remote;
+  if (p.dead){ if (me) G.wrenchBtn = null; return; }
   // naka-angkla sa ulo; ang laki ng text ay nasa screen pixels
   ctx.save(); ctx.translate(p.x + p.w/2, p.y); ctx.scale(1/G.zoom, 1/G.zoom);
   ctx.font = 'bold 12px Trebuchet MS, sans-serif'; ctx.textAlign = 'center';
-  const tag = G.pname + (G.world.owner === G.uid ? ' 🔒' : '');
+  const owner = me ? G.world.owner === G.uid : !!G.world.owner && G.world.ownerName === p.name;   // natatangi ang pangalan sa server
+  const tag = (me ? G.pname : p.name) + (owner ? ' 🔒' : '');
   ctx.fillStyle = '#000a'; ctx.fillText(tag, 1, -7);
-  ctx.fillStyle = levelInfo(G.xp).max ? '#ffd23f' : '#ffffff'; ctx.fillText(tag, 0, -8);   // gintong pangalan sa max level
+  ctx.fillStyle = me && levelInfo(G.xp).max ? '#ffd23f' : me ? '#ffffff' : '#dff3ff'; ctx.fillText(tag, 0, -8);   // gintong pangalan sa max level
   // maliit na wrench sa tabi ng pangalan (lalabas lang kapag Wrench ang hawak): i-click para buksan ang profile
-  if (selKey() !== 'wrench'){
+  if (!me){ /* ibang player: walang wrench button */ }
+  else if (selKey() !== 'wrench'){
     G.wrenchBtn = null;
     if (G.wrenchHover){ G.wrenchHover = false; canvas.style.cursor = 'crosshair'; }
   } else {
@@ -3418,7 +3444,7 @@ function drawNameTag(p){
     });
     ctx.textAlign = 'center';
     ctx.globalAlpha = 1;
-  } else if (document.activeElement === chat && chat.value.trim() && chat.value.trim()[0] !== '/'){
+  } else if (me ? document.activeElement === chat && chat.value.trim() && chat.value.trim()[0] !== '/' : p.typing){
     // nagta-type...
     const by = -46;
     ctx.fillStyle = '#ffffffdd'; roundRect(-17, by, 34, 18, 8); ctx.fill();
@@ -3798,7 +3824,14 @@ function showHelp(){
       el('ul', null,
         el('li', null, 'Buy them in the 💎 Shop: Copper (5×5), Silver (9×9), Crystal (15×15), or Tanim Lock (whole world).'),
         el('li', null, 'Hold a lock to preview its area before placing it (green = OK, red = not allowed). Hold the wrench to see every lock area.'),
-        el('li', null, 'Wrench a lock to make it public or to add admins (for multiplayer).'),
+        el('li', null, 'Wrench a lock to make it public or to add admins (other players who may build there).'),
+      ),
+      el('h3', null, 'Playing online'),
+      el('ul', null,
+        el('li', null, 'Open the game from a Tanimundo server (run ', el('code', null, 'node server.js'), ' — see the README) and you are online: the badge at the top right shows ', el('b', null, '● Online'), ' and how many players are in your world.'),
+        el('li', null, 'Everyone in a world sees each other move, build and chat. Locks work for real: only the owner and admins can build in a locked area.'),
+        el('li', null, 'The first time a world is opened online, your copy of it becomes the online world. Your offline worlds stay as they are.'),
+        el('li', null, 'Your backpack and gems stay in this browser. ', el('code', null, '/who'), ' = who is here, ', el('code', null, '/msg name text'), ' = whisper, ', el('code', null, '/bc'), ' = shout to every world, ', el('code', null, '/online'), ' = connect again.'),
       ),
       el('h3', null, 'Worlds and Doors'),
       el('ul', null,
@@ -3979,7 +4012,7 @@ const hexRgb = h => RGB_CACHE[h] || (RGB_CACHE[h] = hexToRgb(h));
 // maliit na larawan ng world (1 pixel = 1 tile)
 function worldThumb(name){
   let w = G.world && G.world.name === name ? G.world : null;
-  if (!w){ const raw = store.get(KEY.worldPrefix + name); if (raw){ try { w = deserializeWorld(raw).world; } catch(e){} } }
+  if (!w){ const raw = worldRaw(name); if (raw){ try { w = deserializeWorld(raw).world; } catch(e){} } }
   if (!w) w = createWorld(hashStr(name), name);       // bago pa — ganito ang magiging itsura
   const c = mkCanvas(w.W, w.H), g = c.getContext('2d'), img = g.createImageData(w.W, w.H), d = img.data;
   for (let y=0; y<w.H; y++) for (let x=0; x<w.W; x++){
@@ -4005,7 +4038,8 @@ function shuffleRandomWorlds(){
 function worldCard(name, opts){
   opts = opts || {};
   const here = G.world && G.world.name === name, o = worldOwner(name);
-  const tag = here ? el('b', null, '● you are here') : o ? (o.mine ? '🔒 yours' : '🔒 ' + (o.name || '?')) : (opts.isNew ? '✨ new world' : 'unlocked');
+  const tag = here ? el('b', null, '● you are here') : opts.players != null ? '👥 ' + opts.players + ' here' + (opts.owner ? ' · 🔒 ' + opts.owner : '')
+    : o ? (o.mine ? '🔒 yours' : '🔒 ' + (o.name || '?')) : (opts.isNew ? '✨ new world' : 'unlocked');
   const card = el('div', {class:'wcard' + (here ? ' here' : ''), title:'Enter ' + name, onclick:() => goToWorld(name)},
     worldThumb(name), el('div', {class:'wn'}, name), el('div', {class:'wt'}, tag));
   if (opts.del) card.append(el('button', {class:'wdel', title:'Delete this world', onclick:e => { e.stopPropagation(); confirmDelete(name); }}, '✕'));
@@ -4042,9 +4076,11 @@ function renderWorldSelect(){
   box.append(el('h3', null, '🕘 Your worlds — ' + mine.length));
   if (mine.length){ const g = el('div', {class:'wgrid'}); for (const n of mine) g.append(worldCard(n, {del:true})); box.append(g); }
   else box.append(el('p', null, el('small', null, 'You have not visited any worlds yet.')));
-  // popular (para sa multiplayer)
-  box.append(el('h3', null, '⭐ Popular worlds'),
-    emptyState('🌍', 'Coming with multiplayer', 'Worlds made by other players — and how many people are in them — will show up here once multiplayer is added.'));
+  // popular: mga online world na may tao ngayon (galing sa server)
+  const pop = el('div', {id:'wselPop'});
+  box.append(el('h3', null, '⭐ Popular worlds'), pop);
+  renderPopular(pop);
+  netSend({t:'worlds'});
   setTimeout(() => { if (!isTouch()) inp.focus(); }, 30);
 }
 
@@ -4128,7 +4164,7 @@ function editLock(i){
     card.append(el('div', {class:'infohead'}, iconCanvas('b:' + b.key), el('div', null, el('h2', null, b.name), el('small', null, 'Owner: ' + (m.ownerName || '?') + ' · Area: ' + sakop))),
       el('label', {class:'set'}, 'Public (anyone can build here)', pub),
       el('div', {class:'row'}, el('span', {class:'lbl'}, 'Admins'), adm),
-      el('p', null, el('small', null, 'Admins can build and break here, but cannot break the lock itself. This matters once multiplayer is added.')),
+      el('p', null, el('small', null, 'Admins can build and break here (when you play online), but cannot break the lock itself.')),
       el('div', {class:'actions'}, closeBtn('Cancel'), el('button', {class:'btn', onclick:ok}, 'Save')));
   });
 }
@@ -4583,14 +4619,14 @@ function addFriend(raw){
   if (name.toUpperCase() === G.pname.toUpperCase()) return 'That is you!';
   if (G.friends.some(f => f.name.toUpperCase() === name.toUpperCase())) return name + ' is already your friend.';
   if (G.friends.length >= FRIEND_MAX) return 'Your friends list is full (' + FRIEND_MAX + ').';
-  return `No online player named "${name}". Friend requests will work once multiplayer is added.`;
+  return `Friend requests are not ready yet — for now, use /msg ${name} <message> to whisper to someone online.`;
 }
 function buildFriends(body, tab){
   const label = (FRIEND_NAV.find(n => n[0] === tab) || FRIEND_NAV[0]);
   body.append(el('h2', null, label[1] + ' ' + label[2]),
-    el('div', {class:'notice'}, '🛈 Multiplayer is not available yet, so this stays empty for now. Other players will be able to add you as ', el('b', null, G.pname), '.'));
+    el('div', {class:'notice'}, '🛈 Friend lists are coming next. For now, chat with players in your world, or whisper with /msg <name>. Others will be able to add you as ', el('b', null, G.pname), '.'));
   if (tab === 'list'){
-    if (!G.friends.length) body.append(emptyState('👥', 'No friends yet', 'When multiplayer arrives, add players by name and they will show up here with their online status and world. You can then message them or warp to them.'));
+    if (!G.friends.length) body.append(emptyState('👥', 'No friends yet', 'Soon you can add players by name and see their online status and world here, then message them or warp to them.'));
     else {
       const online = G.friends.filter(f => f.online), offline = G.friends.filter(f => !f.online);
       if (online.length){ body.append(el('h3', null, 'Online — ' + online.length)); for (const f of online) body.append(friendRow(f)); }
@@ -4660,7 +4696,12 @@ function showSettings(){
     );
   });
 }
-function renamePlayer(v){
+function renamePlayer(v, fromServer){
+  if (NET.state === 'on' && !fromServer){   // online: titingnan muna ng server kung may gamit na ang pangalan
+    v = v.slice(0,16);
+    if (v !== G.pname && v !== NET.nameReq){ NET.nameReq = v; netSend({t:'name', name:v}); }
+    return;
+  }
   const old = G.pname;
   G.pname = v.slice(0,16);
   const w = G.world;
@@ -4729,10 +4770,11 @@ function sayChat(raw){
   const err = spamCheck(plain); if (err){ postMsg('bad', err); SFX.play('error'); return; }
   postMsg('chat', text, {from:G.pname});
   sayBubble(text);
+  netSend({t:'chat', text});
   const ex = detectExpr(plain); if (ex) setExpr(ex, 4);
   G.stats.msgs++; markDirty(); SFX.play('chat');
 }
-const ME = (text, bubble) => { postMsg('me', text, {from:G.pname}); if (bubble) sayBubble(bubble, true); };
+const ME = (text, bubble) => { postMsg('me', text, {from:G.pname}); if (bubble) sayBubble(bubble, true); netSend({t:'chat', kind:'me', text, b:bubble || ''}); };
 function doEmote(kind){
   const p = G.player; if (p.dead) return;
   p.emote = {type:kind, t:kind === 'dance' ? 4 : kind === 'cheer' ? 2.2 : 2.5};
@@ -4756,8 +4798,9 @@ const COMMANDS = [
     const sp = arg.indexOf(' '); if (sp < 0) return usage('msg');
     const to = arg.slice(0, sp).trim(), text = cleanChat(arg.slice(sp + 1));
     if (!text) return usage('msg');
-    if (to.toUpperCase() !== G.pname.toUpperCase()){ postMsg('bad', `No online player named "${to}". (No multiplayer yet — only you are here.)`); return; }
     const err = spamCheck(stripColors(text)); if (err){ postMsg('bad', err); return; }
+    if (NET.state === 'on'){ netSend({t:'msg', to, text}); return; }   // ipapakita kapag natanggap na ng server
+    if (to.toUpperCase() !== G.pname.toUpperCase()){ postMsg('bad', `No online player named "${to}". (You are offline — only you are here.)`); return; }
     postMsg('whisper', text, {from:G.pname, to:G.pname}); SFX.play('chat');
   }},
   {n:'bc', al:['shout'], a:'<message>', d:'shout to every world (💎 ' + 50 + ')', f:arg => {
@@ -4768,6 +4811,7 @@ const COMMANDS = [
     postMsg('bc', text, {from:G.pname});
     showBanner('bc', '📢 ' + G.pname + ': ' + stripColors(text), '', 6);
     sayBubble(text); SFX.play('bc');
+    netSend({t:'bc', text});   // online: maririnig sa lahat ng world
   }},
   {n:'wave', d:'wave', f:() => doEmote('wave')},
   {n:'dance', d:'dance', f:() => doEmote('dance')},
@@ -4778,7 +4822,8 @@ const COMMANDS = [
     ME(`rolled 🎲 and got ${v} (1–${max})`, '🎲 ' + v); SFX.play('ui');
   }},
   {n:'flip', d:'flip a coin', f:() => { const r = rand() < 0.5 ? 'HEADS' : 'TAILS'; ME(`flipped 🪙 — ${r}!`, '🪙 ' + r); SFX.play('ui'); }},
-  {n:'who', d:'who is in this world', f:() => postMsg('info', `Players in ${G.world.name} (1): ${G.pname} (you)`)},
+  {n:'who', d:'who is in this world', f:() => { const names = [G.pname + ' (you)', ...[...NET.others.values()].map(o => o.name)]; postMsg('info', `Players in ${G.world.name} (${names.length}): ${names.join(', ')}${NET.state === 'on' ? ' · ' + NET.online + ' online in all worlds' : ' · you are offline'}`); }},
+  {n:'online', al:['server'], d:'online status — or connect to the server again', f:() => netStatusCmd()},
   {n:'friends', al:['f'], d:'open your friends list', f:() => showFriends('list')},
   {n:'addfriend', al:['add'], a:'<name>', d:'send a friend request', f:arg => { if (!arg) return usage('addfriend'); postMsg('bad', addFriend(arg)); }},
   {n:'shop', al:['store'], d:'open the shop', f:() => showShop(false)},
@@ -4961,6 +5006,342 @@ document.querySelectorAll('.touch button').forEach(b => {
   b.addEventListener('pointerdown', on); b.addEventListener('pointerup', off); b.addEventListener('pointercancel', off); b.addEventListener('pointerleave', off);
 });
 
+/* ======================= 10. ONLINE (multiplayer) ===================== */
+// Kumokonekta sa server.js: WebSocket sa /ws ng parehong address (o ?server=wss://… sa URL).
+// Ang server ang may hawak ng online worlds at sumusuri ng bawat pagbabago (locks, may-ari, bilis).
+// Ang backpack, gems at drops ay nasa browser mo pa rin.
+const NET_PROTO = 1;   // dapat kapareho ng PROTO sa server.js
+const NET = {ws:null, url:null, state:'off', live:false, joining:false, room:null, id:0, online:0, others:new Map(), seq:0, base:null,
+             sent:new Map(), used:new Map(), skew:0, syncT:0, keepT:0, lastSt:'', everOn:false, tries:0, retryTimer:0, manual:false,
+             kicked:false, uploaded:false, worlds:null, nameReq:null, act:{n:0, k:'p', at:[0, 0]}};
+const NET_WHY = {locked:'That area is locked', owner:'Only the owner can do that', conflict:'Someone else changed that first',
+                 rate:'Too fast — slow down', fixed:'That cannot be changed', lock:'A lock cannot go there', bad:'Not allowed'};
+function netUrl(){
+  let q = null;
+  try { q = new URLSearchParams(location.search).get('server'); } catch(e){}
+  if (q){
+    q = q.trim();
+    if (!/^\w+:\/\//.test(q)) q = (/^(localhost|127\.|192\.168\.|10\.)/.test(q) ? 'ws://' : 'wss://') + q;
+    q = q.replace(/^http/i, 'ws');
+    return /\/ws\/?$/.test(q) ? q : q.replace(/\/+$/, '') + '/ws';
+  }
+  if (/^https?:$/.test(location.protocol) && location.host) return (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws';
+  return null;   // binuksan bilang file: offline
+}
+const netSend = o => { if (NET.ws && NET.ws.readyState === 1) NET.ws.send(JSON.stringify(o)); };
+const netBlocked = () => NET.state === 'lost' || (NET.state === 'on' && !NET.live);
+function netSecret(){
+  if (!G.sk){ const a = new Uint8Array(18); crypto.getRandomValues(a); G.sk = [...a].map(b => b.toString(16).padStart(2, '0')).join(''); save(); }
+  return G.sk;
+}
+function netConnect(manual){
+  if (NET.ws) return;
+  NET.url = netUrl(); NET.manual = !!manual;
+  if (!NET.url){ if (manual) postMsg('bad', 'You opened the game as a file, so you are offline. To play online, run "node server.js" and open the address it shows (see README).'); return; }
+  let ws;
+  try { ws = new WebSocket(NET.url); } catch(e){ if (manual) postMsg('bad', 'Bad server address: ' + NET.url); return; }
+  NET.ws = ws; NET.kicked = false;
+  if (NET.state === 'off') NET.state = 'connecting';
+  netBadge();
+  ws.onopen = () => netSend({t:'hello', ver:NET_PROTO, uid:G.uid, sk:netSecret(), name:G.pname});
+  ws.onmessage = e => { if (ws !== NET.ws) return; let m; try { m = JSON.parse(e.data); } catch(err){ return; } const h = m && NET_IN[m.t]; if (h) h(m); };
+  ws.onclose = () => { if (ws === NET.ws) netClosed(); };
+}
+function netClosed(){
+  const wasOn = NET.state === 'on';
+  NET.ws = null; NET.live = false; NET.joining = false; NET.others.clear(); NET.base = null; NET.sent.clear(); NET.used.clear(); NET.nameReq = null;
+  if (!NET.everOn){
+    NET.state = 'off';   // hindi pa nakakonekta kahit minsan: tuloy ang offline na laro
+    if (NET.manual) postMsg('bad', 'Could not reach the server at ' + NET.url + '. Type /online to try again.');
+  } else {
+    NET.state = 'lost';  // online world ang nasa harap mo: hindi muna pwedeng mag-build hanggang makabalik
+    if (!NET.kicked){
+      // timer (hindi ang game loop) para gumana kahit nasa likod ang tab
+      clearTimeout(NET.retryTimer);
+      NET.retryTimer = setTimeout(() => { if (NET.state === 'lost' && !NET.ws && !NET.kicked) netConnect(); }, Math.min(20, 2 + 2*NET.tries++) * 1000);
+      if (wasOn) postMsg('bad', 'Lost the connection to the server. Reconnecting… (you cannot build until you are back online)');
+    }
+  }
+  netBadge();
+}
+function netBadge(){
+  const b = $('#netBadge'); if (!b) return;
+  let txt = '○ Offline', cls = '', tip = netUrl() ? 'Not connected. Click to connect to the server.' : 'Single-player (opened as a file). Run "node server.js" to play online.';
+  if (NET.state === 'on' && NET.live){ txt = '● Online · ' + (NET.others.size + 1) + ' here'; cls = 'on'; tip = NET.online + ' player' + (NET.online === 1 ? '' : 's') + ' online on this server. Click to see who is here.'; }
+  else if (NET.state === 'on' || NET.state === 'connecting'){ txt = NET.joining ? '◌ Joining…' : '◌ Connecting…'; cls = 'wait'; tip = 'Connecting to ' + NET.url; }
+  else if (NET.state === 'lost'){ txt = NET.kicked ? '⚠ Offline — reload' : '◌ Reconnecting…'; cls = 'bad'; tip = NET.kicked ? 'Tanimundo is open somewhere else. Reload this page to play here.' : 'Lost the connection. Trying again…'; }
+  b.textContent = txt; b.className = 'panel ' + cls; b.title = tip;
+}
+function netStatusCmd(){
+  if (NET.state === 'on'){ findCmd('who').f(); return; }
+  if (NET.kicked){ postMsg('bad', 'You are offline here because Tanimundo is open somewhere else. Reload the page to play here.'); return; }
+  if (NET.ws){ postMsg('info', 'Connecting to ' + NET.url + '…'); return; }
+  if (netUrl()) postMsg('info', 'Connecting to ' + netUrl() + '…');
+  netConnect(true);
+}
+function netJoin(name){
+  NET.live = false; NET.joining = true; NET.room = name; NET.others.clear(); NET.base = null; NET.used.clear();
+  netSend({t:'join', world:name});
+  netBadge();
+}
+// mga puno: ang oras ng server ay iba nang kaunti sa oras ng browser na ito (NET.skew)
+const treeSig = t => t ? t.s + ',' + Math.round(t.t) + ',' + t.f + ',' + (t.sp ? 1 : 0) : '';
+const treeBase = sig => { if (!sig) return 0; const p = sig.split(','); return (+p[0])*2 + (+p[3]); };
+function netSerialize(w){
+  const s = JSON.parse(serializeWorld(w, []));
+  s.trees = s.trees.map(([i, sid, t, f, sp]) => [i, sid, Math.round(t + NET.skew), f, sp]);
+  return JSON.stringify(s);
+}
+function netSnap(w){
+  return {fg:w.fg.slice(), bg:w.bg.slice(), tr:new Map([...w.trees].map(([i, t]) => [i, treeSig(t)])),
+          me:new Map([...w.meta].map(([i, m]) => [i, JSON.stringify(m)])), opt:JSON.stringify(w.lockOpt)};
+}
+// Ipadala sa server ang lahat ng nagbago sa world mula noong huli (tinitingnan bawat 0.1 s)
+function netFlush(){
+  const w = G.world, b = NET.base;
+  if (!NET.live || !b || !w || !NET.ws) return;
+  const ch = new Set();
+  for (let i = 0; i < w.fg.length; i++) if (w.fg[i] !== b.fg[i] || w.bg[i] !== b.bg[i]) ch.add(i);
+  for (const [i, t] of w.trees) if (b.tr.get(i) !== treeSig(t)) ch.add(i);
+  for (const i of b.tr.keys()) if (!w.trees.has(i)) ch.add(i);
+  for (const [i, m] of w.meta) if (b.me.get(i) !== JSON.stringify(m)) ch.add(i);
+  for (const i of b.me.keys()) if (!w.meta.has(i)) ch.add(i);
+  const opt = JSON.stringify(w.lockOpt), optCh = opt !== b.opt && w.owner === G.uid;
+  b.opt = opt;
+  if (!ch.size && !optCh) return;
+  const all = [...ch];
+  for (let k = 0; k < Math.max(1, all.length); k += 500){
+    const cells = [], rec = [], seq = ++NET.seq;
+    for (const i of all.slice(k, k + 500)){
+      const t = w.trees.get(i), m = w.meta.get(i);
+      cells.push([i, b.fg[i], b.bg[i], w.fg[i], w.bg[i], t ? [t.s, Math.round(t.t + NET.skew), t.f, t.sp ? 1 : 0] : 0, m || 0, b.fg[i] === TREE ? treeBase(b.tr.get(i)) : 0]);
+      rec.push([i, NET.used.get(i) || null]); NET.used.delete(i);
+      b.fg[i] = w.fg[i]; b.bg[i] = w.bg[i];
+      if (t) b.tr.set(i, treeSig(t)); else b.tr.delete(i);
+      if (m) b.me.set(i, JSON.stringify(m)); else b.me.delete(i);
+    }
+    NET.sent.set(seq, rec);
+    netSend({t:'edit', seq, cells, opt:optCh && k === 0 ? w.lockOpt : undefined});
+  }
+}
+// Isang tile mula sa server (pagbabago ng iba, o pagtama sa tinanggihan mong pagbabago)
+function netApplyCell(c, fx){
+  const w = G.world, b = NET.base;
+  if (!Array.isArray(c) || !w) return;
+  const i = c[0] | 0, tr = c[3], me = c[4];
+  if (i < 0 || i >= w.fg.length) return;
+  const fg = c[1] === TREE || BLOCKS[c[1]] ? c[1] : 0, bg = BLOCKS[c[2]] ? c[2] : 0, of = w.fg[i], ob = w.bg[i];
+  if (fx && (fg !== of || bg !== ob)){
+    const x = i % w.W, y = (i / w.W) | 0, p = G.player, near = Math.abs(x - p.x/T) < 16 && Math.abs(y - p.y/T) < 11;
+    const brk = id => { const bk = BLOCKS[id]; breakChips(x, y, blockSprite(w, id, x, y), 12); if (near) SFX.play(bk.liquid ? 'splash' : 'brk_' + bk.mat); };
+    if (of && of !== TREE && fg !== of) brk(of);
+    else if (!of && ob && bg !== ob) brk(ob);
+    else if (of === TREE && fg !== TREE){ burst(x, y, ['#5fd35a', '#7a4f2a'], 10, 140); if (near) SFX.play('brk_plant'); }
+    if ((fg && fg !== of) || (bg && bg !== ob)){ puff(x, y); if (near) SFX.play(fg === TREE ? 'plant' : 'place'); }
+  }
+  w.fg[i] = fg; w.bg[i] = bg;
+  if (fg === TREE && Array.isArray(tr) && BLOCKS[tr[0]]) w.trees.set(i, {s:tr[0], t:(+tr[1] || 0) - NET.skew, f:Math.max(1, tr[2] | 0), sp:tr[3] ? 1 : 0});
+  else { w.trees.delete(i); if (w.fg[i] === TREE) w.fg[i] = 0; }
+  const blk = blockAt(w, i % w.W, (i / w.W) | 0);
+  if (blk && blk.meta && me && typeof me === 'object') w.meta.set(i, me); else w.meta.delete(i);
+  G.damage.delete(i + ':fg'); G.damage.delete(i + ':bg'); G.damage.delete(i + ':tree');
+  if (G.checkpoint === i && !(blk && blk.key === 'checkpoint')) G.checkpoint = null;
+  if (b){
+    b.fg[i] = w.fg[i]; b.bg[i] = w.bg[i];
+    const t = w.trees.get(i), m = w.meta.get(i);
+    if (t) b.tr.set(i, treeSig(t)); else b.tr.delete(i);
+    if (m) b.me.set(i, JSON.stringify(m)); else b.me.delete(i);
+  }
+  G.lightDirty = true;
+}
+function netApplyWorld(f){
+  const w = G.world; if (!w || !f) return;
+  w.owner = f.owner || null; w.ownerName = f.owner ? String(f.ownerName || '?').slice(0, 16) : null;
+  w.lockOpt = {pub:!!(f.lockOpt && f.lockOpt.pub), admins:cleanAdmins(f.lockOpt && f.lockOpt.admins)};
+  if (NET.base) NET.base.opt = JSON.stringify(w.lockOpt);
+  updateWorldName();
+}
+function playerStuck(){
+  const p = G.player, w = G.world;
+  for (let y = Math.floor(p.y/T); y <= Math.floor((p.y + p.h - 1)/T); y++)
+    for (let x = Math.floor(p.x/T); x <= Math.floor((p.x + p.w - 1)/T); x++) if (solidAt(w, x, y)) return true;
+  return false;
+}
+
+// ---- ibang players: ang galaw nila ay galing sa server (mga 10 bawat segundo) ----
+function netState(){
+  const p = G.player, a = NET.act;
+  const s = {x:Math.round(p.x), y:Math.round(p.y), vx:Math.round(p.vx), vy:Math.round(p.vy), f:p.face < 0 ? -1 : 1, h:selKey(),
+             n:a.n, k:a.k, at:a.at, ax:Math.round(p.aim.x*100)/100, ay:Math.round(p.aim.y*100)/100};
+  if (p.onGround) s.g = 1;
+  if (p.climbing) s.c = 1;
+  if (p.squash > 0) s.sq = 1;
+  if (p.stun > 0) s.st = 1;
+  if (p.dizzy > 0) s.dz = 1;
+  if (p.afk > SLEEP_AFTER) s.sl = 1;
+  if (p.plantT > 0 && p.plantKey) s.pk = p.plantKey;
+  if (p.emote) s.em = p.emote.type;
+  if (p.expr) s.ex = p.expr.type;
+  if (p.dead){ s.d = Math.round(p.dead*100)/100; s.da = p.deadAt.map(Math.round); }
+  if (document.activeElement === chat && chat.value.trim() && chat.value.trim()[0] !== '/') s.ty = 1;
+  return s;
+}
+function netAddOther(o){
+  const r = Object.assign(createPlayer(G.world, [0, 0]), {remote:true, id:o.id, name:String(o.name || '?').slice(0, 16), ready:false,
+    held:'fist', tx:0, ty:0, svx:0, svy:0, sT:0, an:null, plantT:0, plantKey:null, typing:false});
+  NET.others.set(o.id, r);
+  if (o.s) netSetState(r, o.s);
+  return r;
+}
+function netSetState(r, s){
+  if (!s || typeof s !== 'object') return;
+  const num = (v, d) => typeof v === 'number' && isFinite(v) ? v : d;
+  r.tx = num(s.x, r.tx); r.ty = num(s.y, r.ty); r.svx = num(s.vx, 0); r.svy = num(s.vy, 0); r.sT = 0;
+  if (!r.ready){ r.x = r.tx; r.y = r.ty; r.ready = true; }
+  r.face = s.f < 0 ? -1 : 1; r.vx = r.svx; r.vy = r.svy;
+  r.onGround = !!s.g; r.climbing = !!s.c; r.squash = s.sq ? 0.1 : 0; r.stun = s.st ? 1 : 0; r.dizzy = s.dz ? 1 : 0; r.afk = s.sl ? SLEEP_AFTER + 1 : 0;
+  r.held = typeof s.h === 'string' && validItem(s.h) ? s.h : 'fist';
+  r.emote = ['wave', 'dance', 'cheer'].includes(s.em) ? {type:s.em, t:1} : null;
+  r.expr = EXPR_FACES.includes(s.ex) ? {type:s.ex, t:1} : null;
+  r.typing = !!s.ty;
+  if (s.d > 0){
+    if (!r.dead){ r.dead = Math.min(RESPAWN_TIME, num(s.d, RESPAWN_TIME)); r.deadAt = Array.isArray(s.da) && s.da.length === 2 ? [num(s.da[0], r.x), num(s.da[1], r.y)] : [r.x + r.w/2, r.y + r.h]; }
+  } else if (r.dead){ r.dead = 0; r.deadAt = null; r.x = r.tx; r.y = r.ty; }
+  if (r.an !== null && s.n !== r.an) netRemoteAct(r, s);
+  r.an = s.n;
+}
+function netRemoteAct(r, s){   // sumuntok / nagtanim ang ibang player
+  r.aim = {x:Math.max(-1, Math.min(1, +s.ax || 0)), y:Math.max(-1, Math.min(1, +s.ay || 0))};
+  if (s.k === 's'){ r.plantT = PLANT_T; r.plantKey = typeof s.pk === 'string' && validItem(s.pk) ? s.pk : null; r.punchT = 0; return; }
+  r.punchT = PUNCH_T;
+  const w = G.world, at = Array.isArray(s.at) ? s.at : null;
+  if (!at) return;
+  const tx = at[0] | 0, ty = at[1] | 0;
+  if (tx < 0 || ty < 0 || tx >= w.W || ty >= w.H) return;
+  const id = w.fg[ty*w.W + tx] || w.bg[ty*w.W + tx];
+  if (id && id !== TREE) hitChips(tx, ty, blockSprite(w, id, tx, ty), 3, r.aim);
+}
+function netUpdateOthers(dt){
+  for (const r of NET.others.values()){
+    if (!r.ready) continue;
+    r.sT += dt;
+    const lead = Math.min(r.sT, 0.12), gx = r.tx + r.svx*lead, gy = r.ty + r.svy*lead;   // hulaan nang kaunti ang susunod na puwesto
+    if (Math.abs(gx - r.x) > T*4 || Math.abs(gy - r.y) > T*4){ r.x = gx; r.y = gy; }
+    else { const k = Math.min(1, dt*14); r.x += (gx - r.x)*k; r.y += (gy - r.y)*k; }
+    if (r.punchT > 0) r.punchT -= dt;
+    if (r.plantT > 0) r.plantT -= dt;
+    if (r.dead > 0) r.dead = Math.max(0.001, r.dead - dt);
+    if (r.onGround && Math.abs(r.vx) > 20) r.walkT += dt * Math.abs(r.vx) / 40;
+    else if (r.climbing && (r.vy || r.vx)) r.walkT += dt * 6;
+    else r.walkT = 0;
+    r.blinkT -= dt; if (r.blinkT < -0.12) r.blinkT = 2 + rand()*3;
+    if (r.bubble){ r.bubble.t -= dt; if (r.bubble.t <= 0) r.bubble = null; }
+  }
+}
+function netTick(dt){
+  if (!NET.live || !NET.ws) return;
+  if ((NET.syncT += dt) < 0.1) return;
+  NET.syncT = 0;
+  netFlush();
+  const s = JSON.stringify(netState());
+  if (s !== NET.lastSt || (NET.keepT += 0.1) > 2){ NET.lastSt = s; NET.keepT = 0; NET.ws.send('{"t":"st","s":' + s + '}'); }
+}
+// Popular worlds sa World Select
+function renderPopular(pop){
+  pop = pop || $('#wselPop'); if (!pop) return;
+  pop.textContent = '';
+  if (NET.state !== 'on'){
+    pop.append(emptyState('🌐', 'You are offline', netUrl() ? 'Could not reach the server. Type /online in chat to try again.' : 'Open the game from a Tanimundo server ("node server.js") to see the worlds other players are in.'));
+    return;
+  }
+  const list = NET.worlds || [];
+  if (!list.length){ pop.append(emptyState('🌍', NET.worlds ? 'No one is in a world right now' : 'Loading…', NET.online + ' player' + (NET.online === 1 ? '' : 's') + ' online.')); return; }
+  const g = el('div', {class:'wgrid'});
+  for (const [n, k, own] of list) if (cleanName(n)) g.append(worldCard(cleanName(n), {players:k | 0, owner:own ? String(own).slice(0, 16) : null}));
+  pop.append(g);
+}
+
+const NET_IN = {
+  welcome(m){
+    NET.state = 'on'; NET.everOn = true; NET.tries = 0; NET.id = m.id; NET.online = m.online | 0 || 1;
+    NET.skew = (+m.now || Date.now()) - Date.now();
+    if (m.name && m.name !== G.pname){
+      const old = G.pname; renamePlayer(String(m.name).slice(0, 16), true);
+      postMsg('bad', `Someone online already uses the name "${old}", so you are ${G.pname} for now. Use /name to pick another.`);
+    }
+    postMsg('good', `🌐 Online! ${NET.online} player${NET.online === 1 ? '' : 's'} on this server.`);
+    netBadge();
+    if (G.world) netJoin(G.world.name);
+  },
+  bye(m){ NET.kicked = true; postMsg('bad', '⚠ ' + String(m.msg || 'The server closed the connection.')); netBadge(); },
+  n(m){ NET.online = m.n | 0; netBadge(); },
+  world(m){
+    if (!G.world || m.name !== NET.room || m.name !== G.world.name) return;   // lumipat na ng world
+    if (m.need){ NET.uploaded = true; netSend({t:'upload', name:m.name, data:netSerialize(G.world)}); return; }   // wala pa sa server: ipadala ang kopya mo
+    let loaded;
+    try { loaded = deserializeWorld(m.data); } catch(e){ postMsg('bad', 'Could not read the online world: ' + e.message); return; }
+    const w = loaded.world;
+    for (const t of w.trees.values()) t.t -= NET.skew;
+    G.world = w; G.damage.clear(); G.lightDirty = true;
+    if (G.checkpoint != null){ const cb = blockAt(w, G.checkpoint % w.W, (G.checkpoint / w.W) | 0); if (!cb || cb.key !== 'checkpoint') G.checkpoint = null; }
+    if (playerStuck()) respawn(false);
+    NET.base = netSnap(w); NET.live = true; NET.joining = false; NET.lastSt = '';
+    for (const o of Array.isArray(m.players) ? m.players : []) netAddOther(o);
+    updateWorldName(); markDirty();
+    const names = [...NET.others.values()].map(o => o.name);
+    postMsg('world', `Entered ${w.name}${NET.uploaded ? ' — it is now an online world!' : ''} · 🌐 Players here: ${names.length + 1} (you${names.length ? ', ' + names.join(', ') : ''})`);
+    NET.uploaded = false;
+    worldIntro(false);
+    netBadge();
+  },
+  ack(m){
+    const rec = NET.sent.get(m.seq); NET.sent.delete(m.seq);
+    const rej = Array.isArray(m.rej) ? m.rej : [];
+    for (const c of rej){ const r = rec && rec.find(x => x[0] === c[0]); if (r && r[1]) invAdd(r[1], 1); }   // ibalik ang nagamit na item
+    if (!NET.live) return;
+    if (m.w) netApplyWorld(m.w);
+    if (!rej.length) return;
+    for (const c of rej) netApplyCell(c, false);
+    const i = rej[0][0] | 0;
+    floatMsg(i % G.world.W, (i / G.world.W) | 0, NET_WHY[m.why] || 'The server did not allow that', '#ff9a8a'); SFX.play('error');
+  },
+  cells(m){
+    if (!NET.live) return;
+    netFlush();   // ipadala muna ang sarili mong pagbabago para tama ang paghahambing
+    for (const c of Array.isArray(m.cells) ? m.cells : []) netApplyCell(c, true);
+    if (m.w) netApplyWorld(m.w);
+  },
+  pj(m){ if (!NET.live) return; const o = netAddOther(m); postMsg('sys', `👋 ${o.name} entered the world.`); SFX.play('door'); netBadge(); },
+  pl(m){ const o = NET.others.get(m.id); if (!o) return; NET.others.delete(m.id); postMsg('sys', `${o.name} left the world.`); netBadge(); },
+  pn(m){ const o = NET.others.get(m.id); if (!o) return; const nm = String(m.name || '?').slice(0, 16); postMsg('sys', `${o.name} is now called ${nm}.`); o.name = nm; },
+  st(m){ const o = NET.others.get(m.id); if (o) netSetState(o, m.s); },
+  chat(m){
+    const o = NET.others.get(m.id), name = String(m.name || '?').slice(0, 16), text = cleanChat(m.text || '');
+    if (!stripColors(text).trim()) return;
+    if (m.kind === 'me'){ postMsg('me', text, {from:name}); if (o && m.b) o.bubble = {segs:parseColors(cleanChat(m.b)), me:true, t:3}; }
+    else { postMsg('chat', text, {from:name}); if (o) o.bubble = {segs:parseColors(text), me:false, t:Math.min(8, 3 + stripColors(text).length*0.06)}; }
+    SFX.play('chat');
+  },
+  bc(m){
+    const name = String(m.name || '?').slice(0, 16), text = cleanChat(m.text || '');
+    postMsg('bc', text, {from:name});
+    showBanner('bc', '📢 ' + name + ': ' + stripColors(text), '', 6); SFX.play('bc');
+    const o = [...NET.others.values()].find(x => x.name === name);   // nandito rin siya: may bubble din
+    if (o) o.bubble = {segs:parseColors(text), me:false, t:Math.min(8, 3 + stripColors(text).length*0.06)};
+  },
+  msg(m){ postMsg('whisper', cleanChat(m.text || ''), {from:String(m.from || '?').slice(0, 16), to:G.pname}); SFX.play('chat'); },
+  msgok(m){ postMsg('whisper', cleanChat(m.text || ''), {from:G.pname, to:String(m.to || '?').slice(0, 16)}); SFX.play('chat'); },
+  msgerr(m){ postMsg('bad', `No online player named "${String(m.to || '').slice(0, 16)}".`); SFX.play('error'); },
+  name(m){
+    NET.nameReq = null;
+    if (m.ok) renamePlayer(String(m.name).slice(0, 16), true);
+    else { postMsg('bad', m.why === 'taken' ? 'That name is already used by another player.' : 'You cannot use that name.'); SFX.play('error'); }
+  },
+  worlds(m){ NET.worlds = Array.isArray(m.list) ? m.list : []; if (m.online) NET.online = m.online | 0; renderPopular(); },
+  error(m){ postMsg('bad', String(m.msg || 'Server error')); },
+};
+$('#netBadge').addEventListener('click', e => { netStatusCmd(); e.currentTarget.blur(); });
+
 /* ============================ LOOP ================================== */
 const STEP = 1/120;
 let acc = 0, lastT = performance.now();
@@ -4987,6 +5368,8 @@ function frame(now){
     if (p.cd <= 0 && (mouse.down || G.clickQueued)){ const [tx,ty] = tileAtMouse(); act(tx, ty, !G.clickQueued); G.clickQueued = false; p.cd = CFG.PUNCH_CD; }
     acc -= STEP;
   }
+  netUpdateOthers(dt);
+  netTick(dt);
   const t = camTarget();
   G.cam.x += (t.x - G.cam.x) * Math.min(1, dt*8);
   G.cam.y += (t.y - G.cam.y) * Math.min(1, dt*8);
@@ -5008,7 +5391,7 @@ if (G.pendingDrops.length) log('Your backpack now holds one stack per item (max 
 G.pendingDrops = [];
 renderInventory(); updateGems(); updateWorldName();
 window.addEventListener('pagehide', save);
-document.addEventListener('visibilitychange', () => { if (document.hidden) save(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden){ netFlush(); save(); } });
 
 applyChatUI();
 log('Welcome to Tanimundo! (prototype v0.10)', 'sys');
@@ -5021,8 +5404,11 @@ log('New: Level and XP! Break blocks and harvest trees to level up — wrench yo
 
 window.TANIM = {G, CFG, SET, BLOCKS, B, SPLICES, RECIPES, act, save, enterWorld, input, treeProgress, invAdd, canEditTile, areaLocks, computeLight,
   stepDrops:(n, dt) => { for (let k=0; k<(n||1); k++) updateDrops(dt || 1/120); }, spawnDrop, SPR, render,
-  stepPlayer:(n, dt) => { for (let k=0; k<(n||1); k++){ G.time += dt || 1/120; updatePlayer(dt || 1/120); } }};
+  stepPlayer:(n, dt) => { for (let k=0; k<(n||1); k++){ G.time += dt || 1/120; updatePlayer(dt || 1/120); } },
+  NET, netFlush, netConnect, solidAt, netTick:dt => { netUpdateOthers(dt || 0.1); NET.syncT = 1; netTick(dt || 0.1); }};
 
+netBadge();
+netConnect(false);   // kung galing sa server.js ang page: online agad (kung hindi, tuloy ang offline na laro)
 requestAnimationFrame(frame);
 })();
 </script>
